@@ -31,6 +31,7 @@ Scope: user-defined **OpenAI-compatible** (SP13b) and **Anthropic-compatible** (
 | `base_url` | text, trimmed |
 | `custom_headers_sealed` | text, nullable (migration `0011`): the custom headers as a JSON object `{ name: value }`, sealed with the secret key (context `provider_nodes:<id>:custom_headers`), read and written whole; null when there are none |
 | `retry_stream_errors` | integer boolean, not null, default false (migration `0011`) |
+| `always_stream` | integer boolean, not null, default false (migration `0031`) |
 | `created_at`, `updated_at` | timestamp_ms |
 
 At most **100** custom providers (409 `NODE_LIMIT`); the count and the insert run in one transaction.
@@ -44,12 +45,21 @@ At most **100** custom providers (409 `NODE_LIMIT`); the count and the insert ru
 - `apiType` (SP14c, `connection.provider-node-api-type`): `chat` or `responses`, else 400 "apiType must be chat or responses"; only on OpenAI-compatible providers (400 "apiType applies only to OpenAI-compatible providers"); changeable by PATCH, applied to the next request. Left out on create it is `chat`: 9router refuses a missing apiType, AIGate keeps the pre-SP14c behavior.
 - `customHeaders` (an AIGate option, not in 9router): a list of `{ name, value }`, at most 20. A name is 1–64 RFC 9110 token characters (letters, digits and the punctuation a header name allows), stored lower-case, unique regardless of case; `authorization`, `x-api-key`, `content-type`, `content-length`, `accept`, `host`, `connection`, `keep-alive`, `transfer-encoding`, `te`, `trailer`, `upgrade`, `expect` and any `proxy-*` are refused ("… is set by AIGate and cannot be a custom header"). A value is trimmed, 1–2048 printable ASCII characters. On create every header needs a value. On PATCH the list replaces the stored one: a header sent without a value keeps the value stored under its name (400 "the custom header <name> needs a value" when there is none), one left out is removed, and `[]` removes them all; the read, merge and write run in one transaction.
 - `retryStreamErrors` (an AIGate option, not in 9router): `true` or `false`, default `false`.
+- `alwaysStream` (an AIGate option, not in 9router, 2026-12-18): `true` or `false` (else 400 "alwaysStream must be true or false"), default `false`; every type; changeable by PATCH, applied to the next request.
 - `thinking`: `auto` (default) or a thinking level of the node's family, sent to every model the node serves when a request asks for no thinking (`provider-thinking.md`; column `thinking_level`, migration `0013`).
 - Unknown body keys are 400.
 
 **Custom headers on the wire.** They go with every request to the provider (chat, the connection test, the model list), before the family's own headers, so the key, `anthropic-version` (overridable on an Anthropic-compatible provider), `content-type` and `accept` always come from AIGate. The values are never returned: a view names each header with a hint (`••••` and the last 4 characters of a value longer than 8, else `••••`). Headers sealed under an older secret key read as none in the dashboard views (so they can be entered again), while a request to the provider fails as for an unreadable key.
 
 **Retry stream errors.** Off unless the provider asks for it. When on (`adapters/stream-retry.ts`), a request is sent again, at most five times, with opencode's policy (a first wait of 2 s that doubles each time, at most 30 s: 2, 4, 8, 16, 30 s; no jitter; `createServer({ streamRetryDelayMs })` shortens it in tests), when it fails before any content: a 429 that is not a spent quota (`insufficient_quota` is not retried), or an error the stream sends as its first event (for example conduit's `{"error":{"type":"server_error","message":"Temporary service interruption…"}}` after 200). The start of the answer is held back until its first content, so a retried attempt never reaches the client; an error after content, a spent quota, an auth error or a bad request is never retried. 502/503/504 and network failures keep the HTTP layer's own retries.
+
+**Always stream.** Off unless the provider asks for it: the upstream request streams only when the client asks (`stream` is sent as the client chose). When on (descriptor `alwaysStream`), every chat request to the provider is sent with `stream: true` and `accept: text/event-stream`, for providers that refuse non-streaming requests (for example a Responses gateway that only serves Codex). A streaming client is served as before. A client that did not ask for a stream, and the dashboard's model Test (`stream: false`), get the stream collected into one answer with the same rules as a JSON answer, not the 9router stream-only collapse:
+
+- Chat family: the strict stream is collected (`adapters/collect.ts`): reasoning stays beside the content, a repeated tool name replaces the earlier one, and a stream without `finish_reason` or `[DONE]` fails (`PROVIDER_UNAVAILABLE` "ended the stream before it finished").
+- Responses family: the `response` of the final event (`response.completed`, `response.done`, `response.incomplete`, `response.failed`) is read as the JSON answer; when it has no `output`, the output is rebuilt from the `response.output_item.done` items (at most 256), else from the text deltas. A failed response throws, incomplete and refusal are reported, the upstream id and model are kept; a stream without a final event fails. (Codex OAuth keeps 9router's collapse.)
+- Anthropic family: the message is rebuilt block by block (at most 256 blocks) and read as the JSON answer, so redacted thinking and each thinking block's own signature survive; a stream without `message_stop` fails.
+
+An error event fails the request; it counts as before any content (`partial: false`, so Retry stream errors retries it) until content has been received. A non-SSE answer is refused as for any stream (`PROVIDER_UNAVAILABLE` "a non-SSE response to a streaming request"). The collected answer has no size cap of its own; the stream deadline bounds it. The option does not change which shape an Anthropic client gets (`protocol-anthropic.md`): a Messages answer from Chat and Anthropic nodes, a chat.completion from Responses nodes, as without it. The connection test (`GET <base>/models`) is unchanged.
 
 The OpenAI descriptor: with one trailing `/` removed from the base URL, `chatUrl` = `<base>/chat/completions` (apiType `chat`, OpenAI adapter) or `<base>/responses` (apiType `responses`, Responses adapter, `provider-openai-responses.md`) and `modelsUrl` = `<base>/models`; `Authorization: Bearer <key>`, the custom headers, no declared models. The Anthropic descriptor is under "Anthropic-compatible".
 
@@ -59,13 +69,13 @@ The Base URL form asks for the **upstream provider API**, not AIGate's own `/v1`
 
 ## API (dashboard session)
 
-Every response is `Cache-Control: no-store`. The view is `{ id, type, apiType, name, prefix, baseUrl, customHeaders: [{ name, hint }], retryStreamErrors, thinking, thinkingLevels, createdAt, updatedAt }` (`apiType` is `null` for an Anthropic-compatible provider).
+Every response is `Cache-Control: no-store`. The view is `{ id, type, apiType, name, prefix, baseUrl, customHeaders: [{ name, hint }], retryStreamErrors, alwaysStream, thinking, thinkingLevels, createdAt, updatedAt }` (`apiType` is `null` for an Anthropic-compatible provider).
 
 | Method and path | Body | Success | Errors |
 |---|---|---|---|
 | `GET /api/provider-nodes` | — | 200 `View[]`, oldest first | — |
-| `POST /api/provider-nodes` | `{ type?, apiType?, name, prefix, baseUrl?, customHeaders?, retryStreamErrors? }` | 201 `View` | 400 `INVALID_REQUEST` (names the field); 409 `NODE_LIMIT` |
-| `PATCH /api/provider-nodes/:id` | any of `{ name, prefix, baseUrl, apiType, customHeaders, retryStreamErrors }` | 200 `View` | 404 `NOT_FOUND` (checked first); 400 |
+| `POST /api/provider-nodes` | `{ type?, apiType?, name, prefix, baseUrl?, customHeaders?, retryStreamErrors?, alwaysStream?, thinking? }` | 201 `View` | 400 `INVALID_REQUEST` (names the field); 409 `NODE_LIMIT` |
+| `PATCH /api/provider-nodes/:id` | any of `{ name, prefix, baseUrl, apiType, customHeaders, retryStreamErrors, alwaysStream, thinking }` | 200 `View` | 404 `NOT_FOUND` (checked first); 400 |
 | `DELETE /api/provider-nodes/:id` | — | 204; the node's connection is deleted in the same transaction | 404 `NOT_FOUND` |
 
 `GET /api/providers` summaries also carry `aliases`, so the dashboard can tell a reserved prefix. Connections (`connections.md`) accept a custom provider id. Its connection test calls `GET <base>/models`.

@@ -21,6 +21,7 @@ const STREAM_TIMEOUT_MS = 600_000;
 const MAX_TOOL_NAME = 128;
 const MAX_CALL_ID = 64;
 const MAX_TOOL_CALLS = 128;
+const MAX_OUTPUT_ITEMS = 256;
 const COPIED = ["reasoning", "service_tier", "prompt_cache_key"] as const;
 const TOOL_ITEMS = new Set(["function_call", "custom_tool_call"]);
 
@@ -118,8 +119,44 @@ export class OpenAIResponsesAdapter extends OpenAICompatibleAdapter implements A
   override async execute(request: CanonicalRequest, credential: Credential, ctx: ExecCtx): Promise<CanonicalResponse> {
     // provider.codex-oauth: codex only streams, so the stream is collapsed into the answer.
     if (this.codex) return collected(this.stream(request, credential, ctx), request.model);
+    if (this.provider.alwaysStream === true) return this.answer(await this.streamedResponse(request, credential, ctx), request, credential);
     const response = await this.send(this.responses(request, credential, false), credential, ctx, RETRY.maxAttempts);
-    const root = parseJson(await readBoundedText(response.body));
+    return this.answer(parseJson(await readBoundedText(response.body)), request, credential);
+  }
+
+  // A custom provider that always streams (alwaysStream): the response object of the final event, with the output
+  // rebuilt from the finished items (or the text deltas) when that event leaves it out, so the answer is read exactly
+  // as a JSON one (a failed status throws, incomplete and refusal are reported). A stream without a final event fails.
+  // ponytail: the collected text has no cap of its own; the stream deadline bounds it, as for a stream-only provider.
+  private async streamedResponse(request: CanonicalRequest, credential: Credential, ctx: ExecCtx): Promise<Json> {
+    const response = await this.send(this.responses(request, credential, true), credential, ctx, RETRY.maxAttempts);
+    const body = await this.sseBody(response, credential);
+    const items: Json[] = [];
+    let answer = "";
+    for await (const data of readSseData(body)) {
+      const event = record(parseJson(data));
+      const type = text(event.type) ?? text(event.event);
+      const payload = isRecord(event.data) ? event.data : event;
+      const partial = items.length > 0 || answer !== "";
+      if (type === "response.output_text.delta") answer += text(payload.delta) ?? "";
+      else if (type === "response.output_item.done") {
+        if (items.length >= MAX_OUTPUT_ITEMS) throw this.invalid(`more than ${MAX_OUTPUT_ITEMS} output items`, true);
+        items.push(record(payload.item));
+      } else if (type === "error") {
+        if (payload.error !== undefined && payload.error !== null) throw this.streamError(payload.error, credential, partial);
+      } else if (type === "response.completed" || type === "response.done" || type === "response.incomplete" || type === "response.failed") {
+        const root: Json = { ...record(payload.response) };
+        if (type === "response.failed" && root.status === undefined) root.status = "failed";
+        if (!Array.isArray(root.output) || root.output.length === 0) {
+          root.output = items.length > 0 ? items : answer ? [{ type: "message", content: [{ type: "output_text", text: answer }] }] : [];
+        }
+        return root;
+      }
+    }
+    throw new EngineError("PROVIDER_UNAVAILABLE", `${this.provider.name} ended the stream before it finished`, { provider: this.provider.id, partial: items.length > 0 || answer !== "" });
+  }
+
+  private answer(root: unknown, request: CanonicalRequest, credential: Credential): CanonicalResponse {
     if (!isRecord(root) || !Array.isArray(root.output)) throw this.invalid("a response without an output array");
     if (root.status === "failed") {
       const message = this.clean(text(record(root.error).message), credential);

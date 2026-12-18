@@ -18,9 +18,9 @@ test("create stores the fields as 9router does; bad fields name the problem", ()
     const node = res.json();
     assert.match(node.id, /^openai-compatible-chat-[0-9a-f]{12}$/, "9router ids embed the apiType");
     assert.deepEqual([node.name, node.prefix, node.baseUrl], ["Local LLM", "local", "https://llm.example.com/v1/"], "trimmed, otherwise as given");
-    assert.deepEqual(Object.keys(node).sort(), ["apiType", "baseUrl", "createdAt", "customHeaders", "id", "name", "prefix", "retryStreamErrors", "thinking", "thinkingLevels", "type", "updatedAt"]);
+    assert.deepEqual(Object.keys(node).sort(), ["alwaysStream", "apiType", "baseUrl", "createdAt", "customHeaders", "id", "name", "prefix", "retryStreamErrors", "thinking", "thinkingLevels", "type", "updatedAt"]);
     assert.deepEqual([node.thinking, node.thinkingLevels], ["auto", ["none", "minimal", "low", "medium", "high", "xhigh"]], "auto unless asked; the OpenAI family's levels");
-    assert.deepEqual([node.customHeaders, node.retryStreamErrors], [[], false], "no headers and no retry unless asked");
+    assert.deepEqual([node.customHeaders, node.retryStreamErrors, node.alwaysStream], [[], false, false], "no headers, no retry and no forced stream unless asked");
     assert.equal(node.apiType, "chat", "chat when apiType is left out");
     assert.equal(node.type, "openai-compatible", "the default type");
     const defaulted = await create({ name: "No URL", prefix: "nourl" });
@@ -348,6 +348,57 @@ test("retryStreamErrors is off by default; when on, a stream error before any co
     assert.equal(upstream.calls.length, 14, "an error after content is never retried");
     assert.match(partial.body, /partial/);
     assert.equal((await dash({ method: "PATCH", url: `/api/provider-nodes/${node.id}`, body: { retryStreamErrors: "yes" } })).json().code, "INVALID_REQUEST");
+    await app.close();
+  }));
+
+test("alwaysStream is off by default; when on, every family streams upstream and a non-streaming client gets the collected answer", () =>
+  withTempDb(async (file) => {
+    const responsesEvents = [{ type: "response.output_text.delta", delta: "From " }, { type: "response.output_text.delta", delta: "responses" }, { type: "response.completed", response: { id: "resp_a", usage: { input_tokens: 3, output_tokens: 2 } } }];
+    const anthropicEvents = [
+      { type: "message_start", message: { id: "msg_a", model: "claude-x", usage: { input_tokens: 5, output_tokens: 1 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "From the node" } },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
+      { type: "message_stop" },
+    ];
+    const upstream = fakeUpstream(
+      json(200, completion),
+      sse([chunk({ role: "assistant" }), chunk({ content: "Streamed" }), chunk({}, { finish_reason: "stop" }), "[DONE]"]),
+      sse(responsesEvents),
+      sse(anthropicEvents),
+      json(200, completion),
+    );
+    const { app, dash, chat } = await ready(file, upstream);
+    const create = async (payload) => (await dash({ method: "POST", url: "/api/provider-nodes", body: payload })).json();
+    const chatNode = await create(body);
+    await dash({ method: "POST", url: "/api/connections", body: { provider: chatNode.id, apiKey: "sk-local-key-1234" } });
+    assert.equal((await chat({ ...hello, model: "local/llama-3" })).json().choices[0].message.content, "Hello!");
+    assert.equal(JSON.parse(upstream.calls[0].request.body).stream, false, "off: the client's choice is sent");
+
+    const on = await dash({ method: "PATCH", url: `/api/provider-nodes/${chatNode.id}`, body: { alwaysStream: true } });
+    assert.deepEqual([on.statusCode, on.json().alwaysStream], [200, true]);
+    const collapsed = await chat({ ...hello, model: "local/llama-3" });
+    assert.deepEqual([collapsed.statusCode, collapsed.json().choices[0].message.content], [200, "Streamed"], "the stream is collected into one answer");
+    assert.equal(JSON.parse(upstream.calls[1].request.body).stream, true);
+    assert.equal(upstream.calls[1].request.headers.accept, "text/event-stream");
+
+    const responsesNode = await create({ ...body, prefix: "resp", apiType: "responses", alwaysStream: true });
+    assert.equal(responsesNode.alwaysStream, true, "set on create");
+    await dash({ method: "POST", url: "/api/connections", body: { provider: responsesNode.id, apiKey: "sk-resp-key-1234" } });
+    assert.equal((await chat({ ...hello, model: "resp/m1" })).json().choices[0].message.content, "From responses");
+    assert.deepEqual([upstream.calls[2].request.url, JSON.parse(upstream.calls[2].request.body).stream], ["https://llm.example.com/v1/responses", true]);
+
+    const anthropicNode = await create({ type: "anthropic-compatible", name: "Gateway", prefix: "gate", baseUrl: "https://gw.example/v1", alwaysStream: true });
+    await dash({ method: "POST", url: "/api/connections", body: { provider: anthropicNode.id, apiKey: "sk-node-key-5678" } });
+    assert.equal((await chat({ ...hello, model: "gate/claude-x" })).json().choices[0].message.content, "From the node");
+    assert.deepEqual([upstream.calls[3].request.url, JSON.parse(upstream.calls[3].request.body).stream], ["https://gw.example/v1/messages", true]);
+
+    const off = await dash({ method: "PATCH", url: `/api/provider-nodes/${chatNode.id}`, body: { alwaysStream: false } });
+    assert.equal(off.json().alwaysStream, false);
+    await chat({ ...hello, model: "local/llama-3" });
+    assert.equal(JSON.parse(upstream.calls[4].request.body).stream, false, "switched off at once");
+    const bad = await dash({ method: "PATCH", url: `/api/provider-nodes/${chatNode.id}`, body: { alwaysStream: "yes" } });
+    assert.deepEqual([bad.statusCode, bad.json().code, bad.json().message], [400, "INVALID_REQUEST", "alwaysStream must be true or false"]);
     await app.close();
   }));
 

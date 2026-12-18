@@ -76,6 +76,8 @@ export const providerNodes = sqliteTable("provider_nodes", {
   customHeadersSealed: text("custom_headers_sealed"),
   // Retry a stream that fails before its first content (429 or a stream error event), off unless the user enables it.
   retryStreamErrors: integer("retry_stream_errors", { mode: "boolean" }).notNull().default(false),
+  // Every upstream request streams, even for a non-streaming client (whose answer is collapsed); off unless enabled.
+  alwaysStream: integer("always_stream", { mode: "boolean" }).notNull().default(false),
   // docs/contracts/provider-thinking.md: the node's default thinking level for every model it serves; null is auto. The
   // API checks it against the node's family (an ALTER cannot add a CHECK in SQLite).
   thinkingLevel: text("thinking_level", { enum: THINKING_LEVEL_VALUES }),

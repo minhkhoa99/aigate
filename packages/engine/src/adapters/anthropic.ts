@@ -24,6 +24,7 @@ const STOP_REASONS = new Map<string, StopReason>([
   ["end_turn", "end_turn"], ["stop_sequence", "stop_sequence"], ["max_tokens", "max_tokens"], ["tool_use", "tool_use"],
   ["refusal", "content_filter"], ["model_context_window_exceeded", "max_tokens"],
 ]);
+const MAX_BLOCKS = 256;
 const CONTENT_BLOCKS = new Set(["text", "thinking", "redacted_thinking", "tool_use"]);
 const CLAUDE_CODE_BETA = "claude-code-20250219";
 const REDACT_THINKING_BETA = "redact-thinking-2026-02-12";
@@ -182,9 +183,61 @@ function stopReasonOf(reason: unknown, sawToolCall: boolean): StopReason {
 
 export class AnthropicAdapter extends HttpProviderAdapter implements AIProviderPort {
   async execute(request: CanonicalRequest, credential: Credential, ctx: ExecCtx): Promise<CanonicalResponse> {
+    if (this.provider.alwaysStream === true) return this.streamedMessage(request, credential, ctx);
     const { http, names } = await this.chat(request, credential, false);
     const response = await this.send(http, credential, ctx, RETRY.maxAttempts);
-    const root = parseJson(await readBoundedText(response.body));
+    return this.message(parseJson(await readBoundedText(response.body)), names, request);
+  }
+
+  // A custom provider that always streams (alwaysStream): the message is rebuilt block by block from the stream and
+  // read exactly as a JSON one, so redacted thinking and each thinking block's own signature survive. A stream that
+  // just stops fails as in stream().
+  // ponytail: the collected blocks have no cap of their own; the stream deadline bounds them, as for a stream-only provider.
+  private async streamedMessage(request: CanonicalRequest, credential: Credential, ctx: ExecCtx): Promise<CanonicalResponse> {
+    const { http, names } = await this.chat(request, credential, true);
+    const response = await this.send(http, credential, ctx, RETRY.maxAttempts);
+    const body = await this.sseBody(response, credential);
+    let message: Record<string, unknown> | undefined;
+    const blocks: Record<string, unknown>[] = [];
+    const input = new Map<number, string>();
+    for await (const data of readSseData(body)) {
+      const event = record(parseJson(data));
+      const type = text(event.type);
+      if (type === undefined) throw this.invalid("a stream event without a type", blocks.length > 0);
+      if (type === "error") throw this.streamError(event.error, credential, blocks.length > 0);
+      if (type === "message_start") message = { ...record(event.message), content: blocks };
+      else if (type === "message_delta") message = { ...message, ...record(event.delta), usage: { ...record(message?.usage), ...record(event.usage) }, content: blocks };
+      else if (type === "content_block_start" || type === "content_block_delta") {
+        const index = event.index;
+        if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= MAX_BLOCKS) throw this.invalid("a content block without a valid index", true);
+        if (type === "content_block_start") blocks[index] = { ...record(event.content_block) };
+        else this.applyDelta(blocks[index], record(event.delta), index, input);
+      } else if (type === "message_stop") {
+        for (const [index, json] of input) {
+          const block = blocks[index];
+          if (!block || json === "") continue;
+          const parsed = parseJson(json);
+          if (parsed === undefined) throw this.invalid("tool arguments that are not JSON", true);
+          block.input = parsed;
+        }
+        return this.message({ ...message, content: blocks.filter(Boolean) }, names, request);
+      }
+    }
+    throw new EngineError("PROVIDER_UNAVAILABLE", `${this.provider.name} ended the stream before it finished`, { provider: this.provider.id, partial: blocks.length > 0 });
+  }
+
+  private applyDelta(block: Record<string, unknown> | undefined, delta: Record<string, unknown>, index: number, input: Map<number, string>): void {
+    if (!block) throw this.invalid("a content delta before its block", true);
+    switch (text(delta.type)) {
+      case "text_delta": block.text = (text(block.text) ?? "") + (text(delta.text) ?? ""); return;
+      case "thinking_delta": block.thinking = (text(block.thinking) ?? "") + (text(delta.thinking) ?? ""); return;
+      case "signature_delta": block.signature = text(delta.signature) ?? block.signature; return;
+      case "input_json_delta": input.set(index, (input.get(index) ?? "") + (text(delta.partial_json) ?? "")); return;
+      default: return;
+    }
+  }
+
+  private message(root: unknown, names: ReadonlyMap<string, string>, request: CanonicalRequest): CanonicalResponse {
     if (!isRecord(root) || !Array.isArray(root.content)) throw this.invalid("a message without a content array");
     const content = root.content.map((entry) => this.part(record(entry), names));
     return {

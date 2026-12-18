@@ -5,6 +5,7 @@ import { isRecord, list, parseJson, record, text, type Json } from "../json.js";
 import type { AIProviderPort, Credential, CredentialStatus, ExecCtx, HttpRequest, ListedModel } from "../ports.js";
 import { MODEL_ID, type ProviderDescriptor } from "../registry.js";
 import { readSseData } from "../sse.js";
+import { collected } from "./collect.js";
 import { classifyStatus, count, HttpProviderAdapter, METADATA_TIMEOUT_MS, RETRY } from "./http-adapter.js";
 import { applyOpenCodeFingerprint } from "./opencode-free.js";
 
@@ -291,6 +292,9 @@ function stopReasonOf(finishReason: unknown, sawToolCall: boolean): StopReason {
 
 export class OpenAICompatibleAdapter extends HttpProviderAdapter implements AIProviderPort {
   async execute(request: CanonicalRequest, credential: Credential, ctx: ExecCtx): Promise<CanonicalResponse> {
+    // A custom provider that always streams (alwaysStream): the strict stream is collected, so a cut-off stream or an
+    // error event fails (and is retried) exactly as for a streaming client, and reasoning is kept.
+    if (this.provider.alwaysStream === true) return collected(this.stream({ ...request, stream: true }, credential, ctx), request.model);
     const streamOnly = this.provider.streamOnly === true;
     const response = await this.send(this.chat(request, credential, streamOnly), credential, ctx, RETRY.maxAttempts);
     // 2026-09-26); only the transport deadline bounds it. Every other JSON answer keeps the 4 MiB cap.

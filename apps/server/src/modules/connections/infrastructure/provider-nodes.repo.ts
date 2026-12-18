@@ -19,6 +19,7 @@ export interface NodeView {
   // Header values may be secrets: a view names each header with a hint of its value, never the value.
   customHeaders: { name: string; hint: string }[];
   retryStreamErrors: boolean;
+  alwaysStream: boolean;
   // docs/contracts/provider-thinking.md: the level for every model the node serves, and the levels its family takes.
   thinking: ThinkingLevel | "auto";
   thinkingLevels: readonly ThinkingLevel[];
@@ -32,10 +33,10 @@ export type RoutingNode = Pick<NodeView, "id" | "type" | "prefix">;
 const n = providerNodes;
 const columns = {
   id: n.id, type: n.type, apiType: n.apiType, name: n.name, prefix: n.prefix, baseUrl: n.baseUrl, customHeadersSealed: n.customHeadersSealed,
-  retryStreamErrors: n.retryStreamErrors, thinkingLevel: n.thinkingLevel, createdAt: n.createdAt, updatedAt: n.updatedAt,
+  retryStreamErrors: n.retryStreamErrors, alwaysStream: n.alwaysStream, thinkingLevel: n.thinkingLevel, createdAt: n.createdAt, updatedAt: n.updatedAt,
 };
 type Row = { id: string; type: NodeType; apiType: ApiType; name: string; prefix: string; baseUrl: string; customHeadersSealed: string | null;
-  retryStreamErrors: boolean; thinkingLevel: ThinkingLevel | null; createdAt: Date; updatedAt: Date };
+  retryStreamErrors: boolean; alwaysStream: boolean; thinkingLevel: ThinkingLevel | null; createdAt: Date; updatedAt: Date };
 
 // Authenticated with the sealed value, so the headers only open for this node.
 const headersContext = (id: string): string => `provider_nodes:${id}:custom_headers`;
@@ -60,6 +61,7 @@ export function nodeDescriptor(node: StoredNode): ProviderDescriptor {
   const base = node.baseUrl.replace(/\/$/, "");
   const shared = {
     id: node.id, name: node.name, modelsUrl: `${base}/models`, aliases: [], models: [], ...(node.retryStreamErrors ? { retryStreamErrors: true } : {}),
+    ...(node.alwaysStream ? { alwaysStream: true } : {}),
     ...(node.thinking === "auto" ? {} : { defaultThinking: node.thinking }),
   };
   if (node.type === "openai-compatible") {
@@ -123,7 +125,7 @@ export class ProviderNodesRepository {
       const headers = Object.fromEntries(fields.customHeaders.map((header) => [header.name, header.value ?? ""]));
       const [row] = await tx.insert(n).values({
         id, type: fields.type, apiType: fields.apiType, name: fields.name, prefix: fields.prefix, baseUrl: fields.baseUrl,
-        customHeadersSealed: this.seal(id, headers), retryStreamErrors: fields.retryStreamErrors, thinkingLevel: levelColumn(fields.thinking), createdAt: now, updatedAt: now,
+        customHeadersSealed: this.seal(id, headers), retryStreamErrors: fields.retryStreamErrors, alwaysStream: fields.alwaysStream, thinkingLevel: levelColumn(fields.thinking), createdAt: now, updatedAt: now,
       }).returning(columns);
       if (!row) throw new Error("insert returned no row");
       return this.view(row, headers);
@@ -190,7 +192,7 @@ export class ProviderNodesRepository {
   private view(row: Row, headers: Readonly<Record<string, string>>): NodeView {
     return {
       id: row.id, type: row.type, apiType: row.type === "openai-compatible" ? row.apiType : null, name: row.name, prefix: row.prefix, baseUrl: row.baseUrl,
-      customHeaders: Object.entries(headers).map(([name, value]) => ({ name, hint: hintOf(value) })), retryStreamErrors: row.retryStreamErrors,
+      customHeaders: Object.entries(headers).map(([name, value]) => ({ name, hint: hintOf(value) })), retryStreamErrors: row.retryStreamErrors, alwaysStream: row.alwaysStream,
       thinking: row.thinkingLevel ?? "auto", thinkingLevels: familyLevels(nodeProtocol(row.type, row.apiType)),
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     };

@@ -50,7 +50,7 @@ export function CustomProviderDetail({ node }: { node: ProviderNode }) {
   const pill = connection && statusPill(connection);
   return <><PageHeading eyebrow={`${t("providers.catalogEyebrow").split(" /")[0]} / ${t("providers.custom")}`} title={node.name} description={t("providers.customCalled", { prefix: node.prefix })} action={<a className="button" href={`/providers/new?id=${encodeURIComponent(node.id)}`}>{t("providers.edit")}</a>} />
     <div className="grid grid-2"><Panel title={t("providers.providerType")}><Pill tone="info">{protocolLabel(node, t)}</Pill><p className="muted">{t("providers.customProvider")} · {t("providers.prefix")} <code>{node.prefix}</code></p><p className="muted" style={{ overflowWrap: "anywhere" }}>{t("providers.baseUrl")} <code>{node.baseUrl}</code></p>
-      <p className="muted">{t("providers.customHeaders")} {node.customHeaders.length === 0 ? t("providers.none") : node.customHeaders.map((header) => <code key={header.name}>{header.name}</code>)} · {t("providers.retryStream")} {node.retryStreamErrors ? t("providers.retryOn") : t("providers.retryOff")} · {t("providers.thinking")} {node.thinking}</p></Panel>
+      <p className="muted">{t("providers.customHeaders")} {node.customHeaders.length === 0 ? t("providers.none") : node.customHeaders.map((header) => <code key={header.name}>{header.name}</code>)} · {t("providers.retryStream")} {node.retryStreamErrors ? t("providers.retryOn") : t("providers.retryOff")} · {t("providers.alwaysStream")} {node.alwaysStream ? t("providers.retryOn") : t("providers.retryOff")} · {t("providers.thinking")} {node.thinking}</p></Panel>
       <Panel title="Connection">{connections.isPending ? <StateBlock state="loading" />
         : connections.isError ? <StateBlock state="error" code={toProblem(connections.error).code} action={<Button onClick={() => void connections.refetch()}>Retry</Button>} />
          : connection && pill ? <div className="list-row"><div><strong>{connection.name}</strong><small>{t("providers.key")} <code>{connection.keyHint}</code></small></div><Pill tone={pill.tone}>{connection.isActive ? t(STATUS_KEYS[connection.testStatus]) : t("providers.statusDisabled")}</Pill><a className="button" href="/providers/connections">{t("providers.manage")}</a></div>
@@ -109,6 +109,7 @@ function NodeForm({ node, type, onType }: { node?: ProviderNode; type: NodeType;
   const showToast = useToast();
   const [headers, setHeaders] = useState<HeaderRow[]>(() => (node?.customHeaders ?? []).map((header, index) => ({ id: index + 1, name: header.name, value: "", hint: header.hint })));
   const [retry, setRetry] = useState(node?.retryStreamErrors ?? false);
+  const [alwaysStream, setAlwaysStream] = useState(node?.alwaysStream ?? false);
   const [thinking, setThinking] = useState<ThinkingLevel | "auto">(node?.thinking ?? "auto");
   const levels = node?.thinkingLevels ?? NODE_THINKING_LEVELS[type];
   const pending = create.isPending || update.isPending;
@@ -120,7 +121,7 @@ function NodeForm({ node, type, onType }: { node?: ProviderNode; type: NodeType;
     const fields = {
       name: text(event.currentTarget, "name"), prefix: text(event.currentTarget, "prefix"), ...(baseUrl ? { baseUrl } : {}), ...(apiType ? { apiType } : {}),
       // A level the chosen protocol does not take (after a protocol change) is sent as Auto, as the select shows it.
-      customHeaders: headerPayload(headers), retryStreamErrors: retry, thinking: levels.some((level) => level === thinking) ? thinking : "auto",
+      customHeaders: headerPayload(headers), retryStreamErrors: retry, alwaysStream, thinking: levels.some((level) => level === thinking) ? thinking : "auto",
     };
     // A new provider goes straight to its API key; an edit applies to the existing connection at once.
     if (!node) create.mutate({ ...fields, type }, { onSuccess: (created) => window.location.assign(connectHref(created.id)), onError: fail });
@@ -143,6 +144,8 @@ function NodeForm({ node, type, onType }: { node?: ProviderNode; type: NodeType;
        </select></Field>
     <div className="list-row"><div><strong>{t("providers.retryStream")}</strong><small>{t("providers.retryStreamHint")}</small></div>
       <input type="checkbox" checked={retry} onChange={(event) => setRetry(event.target.checked)} aria-label={t("providers.retryStream")} /></div>
+    <div className="list-row"><div><strong>{t("providers.alwaysStream")}</strong><small>{t("providers.alwaysStreamHint")}</small></div>
+      <input type="checkbox" checked={alwaysStream} onChange={(event) => setAlwaysStream(event.target.checked)} aria-label={t("providers.alwaysStream")} /></div>
     <div className="row"><Link className="button" to="/providers">{t("providers.cancel")}</Link><Button type="submit" variant="primary" disabled={pending}>{pending ? t("providers.saving") : node ? t("providers.saveChanges") : t("providers.saveAndAddKey")}</Button></div>
   </div></form>;
 }

@@ -1470,6 +1470,8 @@
   "providers.responsesHint": "Responses uses the OpenAI Responses API at <base URL>/responses. Changing it applies to the next request.",
   "providers.headersHint": "Sent with every request to this provider, including the connection test and the model list. Authorization, x-api-key, Content-Type and Accept are set by AIGate. Values are encrypted and never shown again; leave one empty to keep it.",
   "providers.retryStream": "Retry stream errors",
+  "providers.alwaysStream": "Always stream",
+  "providers.alwaysStreamHint": "Off by default: the request streams only when the client asks. When on, every request to this provider is sent with stream: true; a client that did not ask for a stream gets the collected answer.",
   "providers.retryStreamHint": "Off by default. When on, a request that fails before any answer text is sent again, up to five times, with bounded backoff.",
   "providers.saveChanges": "Save changes",
   "providers.saveAndAddKey": "Save and add API key",

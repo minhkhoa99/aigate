@@ -218,6 +218,13 @@
       "when": 1792053173103,
       "tag": "0030_skills_hybrid",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1797565726538,
+      "tag": "0031_provider_nodes_always_stream",
+      "breakpoints": true
     }
   ]
 }

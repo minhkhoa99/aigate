@@ -1470,6 +1470,8 @@
   "providers.responsesHint": "Responses dùng OpenAI Responses API tại <base URL>/responses. Thay đổi áp dụng từ yêu cầu tiếp theo.",
   "providers.headersHint": "Gửi trong mọi yêu cầu đến nhà cung cấp này, gồm kiểm tra kết nối và danh sách model. AIGate tự đặt Authorization, x-api-key, Content-Type và Accept. Giá trị được mã hóa và không hiển thị lại; để trống một dòng để giữ nguyên.",
   "providers.retryStream": "Thử lại lỗi stream",
+  "providers.alwaysStream": "Luôn stream",
+  "providers.alwaysStreamHint": "Mặc định tắt: chỉ stream khi client yêu cầu. Khi bật, mọi yêu cầu tới provider này đều gửi stream: true; client không yêu cầu stream sẽ nhận câu trả lời đã gom đủ.",
   "providers.retryStreamHint": "Mặc định tắt. Khi bật, yêu cầu lỗi trước khi có nội dung trả lời sẽ được gửi lại tối đa năm lần với backoff giới hạn.",
   "providers.saveChanges": "Lưu thay đổi",
   "providers.saveAndAddKey": "Lưu và thêm khóa API",

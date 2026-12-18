@@ -37,6 +37,8 @@ export interface NodeFields {
   baseUrl: string;
   customHeaders: HeaderInput[];
   retryStreamErrors: boolean;
+  // Every upstream request streams; a non-streaming client gets the collapsed answer (docs/contracts/custom-providers.md).
+  alwaysStream: boolean;
   // docs/contracts/provider-thinking.md: auto, or a level the node's family takes (the controller checks the family).
   thinking: string;
 }
@@ -85,7 +87,7 @@ function stored(type: NodeType, base: string): string {
 function asBody(input: unknown): Parsed<Record<string, unknown>> {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return fail("Body must be a JSON object");
   const body = Object.fromEntries(Object.entries(input));
-  const unknown = Object.keys(body).find((key) => !["type", "apiType", "name", "prefix", "baseUrl", "customHeaders", "retryStreamErrors", "thinking"].includes(key));
+  const unknown = Object.keys(body).find((key) => !["type", "apiType", "name", "prefix", "baseUrl", "customHeaders", "retryStreamErrors", "alwaysStream", "thinking"].includes(key));
   return unknown === undefined ? { ok: true, value: body } : fail(`${unknown} is not a field of a custom provider`);
 }
 
@@ -142,6 +144,10 @@ function parseFields(body: Record<string, unknown>, type: NodeType, creating: bo
     if (typeof body.retryStreamErrors !== "boolean") return fail("retryStreamErrors must be true or false");
     changes.retryStreamErrors = body.retryStreamErrors;
   }
+  if (body.alwaysStream !== undefined) {
+    if (typeof body.alwaysStream !== "boolean") return fail("alwaysStream must be true or false");
+    changes.alwaysStream = body.alwaysStream;
+  }
   if (body.apiType !== undefined) {
     if (type !== "openai-compatible") return fail("apiType applies only to OpenAI-compatible providers");
     if (!isApiType(body.apiType)) return fail(`apiType must be ${API_TYPES.join(" or ")}`);
@@ -164,7 +170,7 @@ export function parseNodeChanges(input: unknown, type: NodeType): Parsed<NodeCha
   if (body.value.type !== undefined) return fail("type cannot be changed; add a new custom provider instead");
   const parsed = parseFields(body.value, type, false);
   if (!parsed.ok) return parsed;
-  return Object.keys(parsed.value).length > 0 ? parsed : fail("Send at least one of name, prefix, baseUrl, apiType, customHeaders, retryStreamErrors, thinking");
+  return Object.keys(parsed.value).length > 0 ? parsed : fail("Send at least one of name, prefix, baseUrl, apiType, customHeaders, retryStreamErrors, alwaysStream, thinking");
 }
 
 export function parseNewNode(input: unknown): Parsed<NodeFields> {
@@ -174,14 +180,14 @@ export function parseNewNode(input: unknown): Parsed<NodeFields> {
   if (!isNodeType(type)) return fail(`type must be ${NODE_TYPES.join(" or ")}`);
   const parsed = parseFields(body.value, type, true);
   if (!parsed.ok) return parsed;
-  const { name, prefix, baseUrl, apiType, customHeaders, retryStreamErrors, thinking } = parsed.value;
+  const { name, prefix, baseUrl, apiType, customHeaders, retryStreamErrors, alwaysStream, thinking } = parsed.value;
   if (name === undefined) return fail(`name must be 1-${MAX_NAME} characters`);
   if (prefix === undefined) return fail("prefix is required");
   return {
     ok: true,
     value: {
       type, apiType: apiType ?? "chat", name, prefix, baseUrl: baseUrl ?? stored(type, DEFAULT_BASE_URLS[type]), customHeaders: customHeaders ?? [],
-      retryStreamErrors: retryStreamErrors ?? false, thinking: thinking ?? "auto",
+      retryStreamErrors: retryStreamErrors ?? false, alwaysStream: alwaysStream ?? false, thinking: thinking ?? "auto",
     },
   };
 }

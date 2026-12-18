@@ -75,6 +75,9 @@ export interface ProviderDescriptor {
   readonly retryStreamErrors?: boolean;
   // The first wait of those retries (2 s unless the server is told otherwise, for tests); it doubles after each one.
   readonly streamRetryDelayMs?: number;
+  // A custom provider that asks for it (docs/contracts/custom-providers.md): every upstream request streams; execute()
+  // collapses the stream into the answer. Unlike streamOnly it leaves the Anthropic client's answer shape alone.
+  readonly alwaysStream?: boolean;
   // A custom provider's own thinking level (docs/contracts/provider-thinking.md), applied to every model it serves.
   readonly defaultThinking?: ThinkingLevel;
 }

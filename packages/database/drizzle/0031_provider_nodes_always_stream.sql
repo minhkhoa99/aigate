@@ -1,0 +1,1 @@
+ALTER TABLE `provider_nodes` ADD `always_stream` integer DEFAULT false NOT NULL;
